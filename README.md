@@ -142,6 +142,10 @@ backend/
 │   ├── appointmentController.js
 │   ├── authController.js
 │   └── doctorController.js
+├── events/
+│   └── appointmentEvents.js
+├── listeners/
+│   └── reminderListener.js
 ├── middleware/
 │   ├── authGuard.js
 │   ├── authorize.js
@@ -159,7 +163,8 @@ backend/
 ├── seed/
 │   └── seedDoctors.js
 ├── utils/
-│   └── asyncHandler.js
+│   ├── asyncHandler.js
+│   └── cache.js
 ├── .env.example
 ├── package.json
 └── server.js
@@ -270,3 +275,43 @@ Mapped in `backend/middleware/errorHandler.js` without exposing raw Mongoose err
 - `ValidationError` → `400` with `{ success: false, message, errors: [...] }`
 - Duplicate key (`code === 11000`) → `409` (e.g., `"Email is already registered."`)
 - `CastError` → `400` (e.g., `"Invalid doctorId identifier."`)
+
+---
+
+## Caching, Event-Driven Processing & Scaling Analysis (Task 5)
+
+### In-Memory Caching (`node-cache`)
+
+- `backend/utils/cache.js` configures `NodeCache` with a **60-second TTL** (`stdTTL: 60`) and cache key `'doctors:all'`.
+- `GET /api/v1/doctors` returns cached data with `X-Cache: HIT` when present, or queries MongoDB, stores the payload under `'doctors:all'`, and returns `X-Cache: MISS`.
+- `PATCH /api/v1/doctors/:id` calls `cache.del('doctors:all')` after updating `isAvailable` so the next `GET /api/v1/doctors` is a `MISS` with fresh availability.
+
+### Cache Response-Time Evidence (Postman Table)
+
+Fill this table with your actual Postman response times (`GET http://localhost:5000/api/v1/doctors`):
+
+| Request | Cache Status | Response Time |
+| --- | --- | --- |
+| 1 | MISS | _Record in Postman (ms)_ |
+| 2 | MISS | _Record in Postman (ms)_ |
+| 3 | MISS | _Record in Postman (ms)_ |
+| 4 | HIT | _Record in Postman (ms)_ |
+| 5 | HIT | _Record in Postman (ms)_ |
+| 6 | HIT | _Record in Postman (ms)_ |
+| Average | MISS | _Calculate (R1+R2+R3)/3_ |
+| Average | HIT | _Calculate (R4+R5+R6)/3_ |
+
+**How to measure in Postman:**
+1. Start the backend (`cd backend && npm start`) so the cache starts cold (`MISS #1`), then send `GET /api/v1/doctors` and check the `X-Cache: MISS` header and response time.
+2. Call `PATCH /api/v1/doctors/:id` (with a doctor Bearer token) to invalidate `'doctors:all'`, then send `GET /api/v1/doctors` (`MISS #2`). Repeat one more invalidate + GET (`MISS #3`).
+3. Immediately send 3 more `GET /api/v1/doctors` requests within 60 seconds and verify `X-Cache: HIT` on each (`HIT #4–#6`), then compute both averages and write one sentence interpreting how serving from in-memory `node-cache` avoids MongoDB round-trips and reduces latency.
+
+### Event-Driven Background Processing (`EventEmitter`)
+
+- `backend/events/appointmentEvents.js` defines a custom class extending Node.js's native `EventEmitter` and exports a single shared instance.
+- `backend/listeners/reminderListener.js` is registered once at startup in `backend/server.js` (`require('./listeners/reminderListener')`). It handles `'appointment-booked'` asynchronously, simulates a 2-second SMS reminder with `[REMINDER] start` and `[REMINDER] done` timestamped logs (including `appointmentNo`, doctor name, date, and time slot), and wraps execution in `try/catch` so listener errors never crash the server.
+- `POST /api/v1/appointments` emits `'appointment-booked'` after saving without awaiting the reminder, returning HTTP `201` immediately so `requestLogger` logs the response before `[REMINDER] done`.
+
+### Scaling Analysis (3 Backend Instances Behind a Load Balancer)
+
+Running 3 backend instances behind a load balancer breaks instance-local state: (1) **`node-cache`** maintains separate `'doctors:all'` caches per instance, so invalidating on one leaves stale doctor availability on the other two—replace it with a shared **Redis** cache; (2) **`EventEmitter`** only notifies listeners inside the emitting Node process, so other instances never see the event—replace it with a shared message broker/queue such as **RabbitMQ**, **Kafka**, or **Redis/BullMQ**; (3) **slot-clash checking** (`findOne` + `create`) suffers a race condition when two patients hit different instances simultaneously—add atomic database-level protection such as a **partial unique index** (`{ doctorId: 1, date: 1, timeSlot: 1 }` where `status: { $ne: 'cancelled' }`) or MongoDB transactions so cancelled slots still release; overall, **stateless service design** requires moving shared caches, event queues, and concurrency locks out of process memory into shared infrastructure.
