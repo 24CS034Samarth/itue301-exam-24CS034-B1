@@ -26,6 +26,8 @@ frontend/
     │   ├── DoctorPanel.jsx
     │   ├── LoginPage.jsx
     │   └── MyAppointmentsPage.jsx
+    ├── utils/
+    │   └── api.js
     ├── App.jsx
     ├── index.css
     └── main.jsx
@@ -43,6 +45,66 @@ frontend/
 - **Navigation (`NavBar.jsx`)**: Uses React Router `Link` for internal navigation.
 - **Appointment Card (`AppointmentCard.jsx`)**: Presentational component displaying `appointmentNo`, `doctorName`, formatted `DD/MM/YYYY` `date`, `timeSlot`, `visitType`, status badge colour-map (`booked`, `checked-in`, `in-consultation`, `completed`, `cancelled`), `VIDEO` tag for video consultations, and `Cancel` button calling `onCancel(appointmentNo)` only when `status` is `booked`.
 - **Appointment Booking (`BookAppointmentPage.jsx`)**: Controlled form with allowed slots (`09:00`–`12:30`), visit type (`in-person` / `video`), live render-time payable fee calculation (100% in-person, 80% rounded to nearest rupee for video), and `VITE_API_URL` preparation for `GET /api/v1/doctors`.
+
+---
+
+## Frontend API Integration, Lazy Loading & Performance (Task 2)
+
+### Frontend API Connection Setup
+
+1. Install dependencies and create `frontend/.env` from `frontend/.env.example`:
+
+   ```bash
+   cd frontend
+   npm install
+   cp .env.example .env
+   ```
+
+2. Configure `VITE_API_URL` in `frontend/.env`:
+
+   ```env
+   VITE_API_URL=http://localhost:5000
+   ```
+
+3. Start the frontend dev server (or production preview):
+
+   ```bash
+   cd frontend
+   npm run dev
+   ```
+
+`frontend/src/utils/api.js` reads `import.meta.env.VITE_API_URL` once and provides `apiUrl(path)` across all pages so the API base URL is never hardcoded in components.
+
+### API Integration Overview
+
+- **Authentication (`LoginPage.jsx`)**: Connects Sign In (`POST /api/v1/auth/login`) and Patient Registration (`POST /api/v1/auth/register`) to the Express API, storing `{ user, token, role }` in `AuthContext` (`localStorage`).
+- **Doctor Directory & Booking (`BookAppointmentPage.jsx`)**: Fetches `GET /api/v1/doctors` with a loading indicator to display doctor name, specialization, consultation fee, and availability. Submitting the booking form calls `POST /api/v1/appointments` with `Authorization: Bearer <token>` and `{ doctorId, date, timeSlot, visitType }` (never sending `fee`), prevents duplicate submits while in flight, displays the server-returned `appointmentNo` on `201`, and surfaces server error messages (such as `409` slot conflicts).
+- **My Appointments, Client-Side Filters & Cancel (`MyAppointmentsPage.jsx`)**: Fetches `GET /api/v1/appointments/my` inside `useEffect()` with `appointments`, `loading`, and `error` states, resets `loading` in `finally`, shows `"Unable to load your appointments. Please try again."` on failure, and logs out + redirects to `/` on `401`. Status (`All`, `booked`, `checked-in`, `in-consultation`, `completed`, `cancelled`) and visit-type (`All`, `in-person`, `video`) dropdowns combine on the in-memory `appointments` array without extra API calls. Clicking Cancel invokes `PATCH /api/v1/appointments/:id/cancel` using the appointment's MongoDB `_id` and updates that single item in state from the server response.
+
+### Lazy Loading (`DoctorPanel`)
+
+`DoctorPanel` is imported in `frontend/src/App.jsx` via `React.lazy(() => import('./pages/DoctorPanel.jsx'))` and wrapped in `<Suspense fallback={...}>Loading doctor tools…</Suspense>` behind `ProtectedRoute requiredRole="doctor"`. Non-doctors accessing `/doctor` are redirected to `/my-appointments`, and Vite splits `DoctorPanel` into a separate JavaScript chunk (`dist/assets/DoctorPanel-*.js`) downloaded only when `/doctor` is visited.
+
+### Bundle Size Measurement Table
+
+Measured by running `npm run build` in `frontend/` before and after `React.lazy` + `Suspense`:
+
+| Version | Main JS bundle size |
+| --- | --- |
+| Before lazy loading | 283.31 kB (gzip: 88.30 kB) |
+| After lazy loading | 284.61 kB (gzip: 88.93 kB) + separate `DoctorPanel` chunk: 0.77 kB (gzip: 0.37 kB) |
+
+> Note: Extracting `DoctorPanel` produced a separate `0.77 kB` lazy chunk (`DoctorPanel-*.js`), while the main bundle includes Vite's small dynamic-import preload helper (~1.3 kB).
+
+### How to Capture Required Performance Screenshots
+
+1. **Build Output Screenshot**:
+   - Run `cd frontend && npm run build` in a terminal and capture the output showing `dist/assets/DoctorPanel-*.js` emitted as its own chunk alongside `dist/assets/index-*.js`.
+2. **Browser DevTools Network Tab (Slow 3G) Screenshot**:
+   - Start both servers (`cd backend && npm start` and `cd frontend && npm run preview -- --port 4173`).
+   - Open `http://localhost:4173` in Chrome/Edge DevTools → **Network** tab → select **Slow 3G** throttling and filter by **JS**.
+   - Sign in as a `doctor` user and note that `DoctorPanel-*.js` is **not** downloaded on `/` or `/book`.
+   - Navigate to `/doctor` and capture the Network tab showing the `DoctorPanel-*.js` chunk downloading on demand (with `"Loading doctor tools…"` appearing briefly during the Slow 3G fetch).
 
 ---
 

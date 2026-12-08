@@ -1,13 +1,10 @@
 import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || '';
+import { API_BASE_URL, apiUrl } from '../utils/api.js';
 
 /**
- * Authentication page supporting Sign In and Patient/Doctor Registration views.
- * In Task 1, submitting creates a local session in AuthContext (persisted via localStorage)
- * until Task 2 connects the backend auth endpoints at VITE_API_URL.
+ * Authentication page connected to POST /api/v1/auth/login and POST /api/v1/auth/register.
  */
 export default function LoginPage() {
   const { user, token, role, login, logout } = useAuth();
@@ -15,9 +12,10 @@ export default function LoginPage() {
 
   const [mode, setMode] = useState('login');
   const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [selectedRole, setSelectedRole] = useState('patient');
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
   const handleModeSwitch = (nextMode) => {
@@ -25,16 +23,52 @@ export default function LoginPage() {
     setError('');
   };
 
-  const handleSubmit = (event) => {
+  const authenticateUser = async (userEmail, userPassword) => {
+    const response = await fetch(apiUrl('/api/v1/auth/login'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        email: userEmail,
+        password: userPassword,
+      }),
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data?.token) {
+      throw new Error(data?.message || 'Invalid email or password.');
+    }
+
+    const userRole = data.user?.role || 'patient';
+    login({
+      user: data.user,
+      token: data.token,
+      role: userRole,
+    });
+
+    navigate(userRole === 'doctor' ? '/doctor' : '/book');
+  };
+
+  const handleSubmit = async (event) => {
     event.preventDefault();
+    if (submitting) return;
+
     setError('');
 
     const trimmedEmail = email.trim();
     const trimmedName = name.trim();
+    const trimmedPhone = phone.trim();
 
-    if (mode === 'register' && !trimmedName) {
-      setError('Please enter your full name.');
-      return;
+    if (mode === 'register') {
+      if (!trimmedName) {
+        setError('Please enter your full name.');
+        return;
+      }
+      if (!/^\d{10}$/.test(trimmedPhone)) {
+        setError('Phone number must be a valid 10-digit number.');
+        return;
+      }
     }
 
     if (!trimmedEmail || !trimmedEmail.includes('@')) {
@@ -47,22 +81,39 @@ export default function LoginPage() {
       return;
     }
 
-    const displayName =
-      mode === 'register'
-        ? trimmedName
-        : trimmedEmail.split('@')[0].replace(/[._-]+/g, ' ');
+    setSubmitting(true);
 
-    login({
-      user: {
-        name: displayName,
-        email: trimmedEmail,
-        role: selectedRole,
-      },
-      token: `task1-session-${Date.now()}`,
-      role: selectedRole,
-    });
+    try {
+      if (mode === 'register') {
+        const regResponse = await fetch(apiUrl('/api/v1/auth/register'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            name: trimmedName,
+            email: trimmedEmail,
+            password,
+            phone: trimmedPhone,
+          }),
+        });
 
-    navigate(selectedRole === 'doctor' ? '/doctor' : '/book');
+        const regData = await regResponse.json().catch(() => ({}));
+        if (!regResponse.ok) {
+          const message =
+            Array.isArray(regData?.errors) && regData.errors.length > 0
+              ? regData.errors.join(', ')
+              : regData?.message || 'Registration failed.';
+          throw new Error(message);
+        }
+      }
+
+      await authenticateUser(trimmedEmail, password);
+    } catch (err) {
+      setError(err.message || 'Unable to connect to authentication server.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -91,7 +142,7 @@ export default function LoginPage() {
         </ul>
 
         <p className="api-hint">
-          API Target: <code>{API_BASE_URL || 'VITE_API_URL not configured (Task 2)'}</code>
+          API Target: <code>{API_BASE_URL}</code>
         </p>
       </div>
 
@@ -145,7 +196,7 @@ export default function LoginPage() {
             </div>
 
             <form className="form" onSubmit={handleSubmit} noValidate>
-              <h2>{mode === 'login' ? 'Sign in to MediSlot' : 'Register a MediSlot Account'}</h2>
+              <h2>{mode === 'login' ? 'Sign in to MediSlot' : 'Register a Patient Account'}</h2>
               <p className="muted-text">
                 {mode === 'login'
                   ? 'Access appointment booking and visit tracking.'
@@ -159,18 +210,33 @@ export default function LoginPage() {
               )}
 
               {mode === 'register' && (
-                <div className="form-group">
-                  <label htmlFor="auth-name">Full Name</label>
-                  <input
-                    id="auth-name"
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="e.g. Aarav Patel"
-                    autoComplete="name"
-                    required
-                  />
-                </div>
+                <>
+                  <div className="form-group">
+                    <label htmlFor="auth-name">Full Name</label>
+                    <input
+                      id="auth-name"
+                      type="text"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      placeholder="e.g. Aarav Patel"
+                      autoComplete="name"
+                      required
+                    />
+                  </div>
+
+                  <div className="form-group">
+                    <label htmlFor="auth-phone">Phone Number (10 digits)</label>
+                    <input
+                      id="auth-phone"
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder="e.g. 9876543210"
+                      autoComplete="tel"
+                      required
+                    />
+                  </div>
+                </>
               )}
 
               <div className="form-group">
@@ -199,23 +265,18 @@ export default function LoginPage() {
                 />
               </div>
 
-              <div className="form-group">
-                <label htmlFor="auth-role">Portal Role</label>
-                <select
-                  id="auth-role"
-                  value={selectedRole}
-                  onChange={(e) => setSelectedRole(e.target.value)}
-                >
-                  <option value="patient">Patient</option>
-                  <option value="doctor">Doctor</option>
-                </select>
-                <small className="field-help">
-                  Task 1 local session preview — backend authentication connects in Task 2.
-                </small>
-              </div>
-
-              <button type="submit" className="btn btn--primary btn--full">
-                {mode === 'login' ? 'Sign In' : 'Create Account'}
+              <button
+                type="submit"
+                className="btn btn--primary btn--full"
+                disabled={submitting}
+              >
+                {submitting
+                  ? mode === 'login'
+                    ? 'Signing in…'
+                    : 'Creating account…'
+                  : mode === 'login'
+                    ? 'Sign In'
+                    : 'Create Account'}
               </button>
             </form>
           </>

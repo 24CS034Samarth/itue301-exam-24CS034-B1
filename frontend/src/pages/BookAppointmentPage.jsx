@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
-
-const API_BASE_URL = import.meta.env.VITE_API_URL || '';
+import { apiUrl } from '../utils/api.js';
 
 const ALLOWED_TIME_SLOTS = [
   '09:00',
@@ -23,11 +23,12 @@ function getTodayISODate() {
 }
 
 /**
- * Appointment booking page with controlled form fields and live payable fee calculation.
- * Doctor data is loaded from GET /api/v1/doctors using VITE_API_URL.
+ * Appointment booking page connected to GET /api/v1/doctors and POST /api/v1/appointments.
+ * Payable fee is derived during render from selected doctor and visit type.
  */
 export default function BookAppointmentPage() {
-  const { token } = useAuth();
+  const { token, logout } = useAuth();
+  const navigate = useNavigate();
 
   const [doctors, setDoctors] = useState([]);
   const [loadingDoctors, setLoadingDoctors] = useState(true);
@@ -38,64 +39,60 @@ export default function BookAppointmentPage() {
   const [timeSlot, setTimeSlot] = useState(ALLOWED_TIME_SLOTS[0]);
   const [visitType, setVisitType] = useState('in-person');
 
+  const [submitting, setSubmitting] = useState(false);
   const [formFeedback, setFormFeedback] = useState(null);
+
+  const loadDoctors = useCallback(async (signal) => {
+    try {
+      const response = await fetch(apiUrl('/api/v1/doctors'), {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        signal,
+      });
+
+      if (!response.ok) {
+        throw new Error(`Unable to load doctors (HTTP ${response.status}).`);
+      }
+
+      const payload = await response.json();
+      const doctorList = Array.isArray(payload)
+        ? payload
+        : Array.isArray(payload?.doctors)
+          ? payload.doctors
+          : [];
+
+      setDoctors(doctorList);
+      setDoctorsError('');
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        setDoctors([]);
+        setDoctorsError('Unable to load clinic doctors. Please try again.');
+      }
+    } finally {
+      if (!signal?.aborted) {
+        setLoadingDoctors(false);
+      }
+    }
+  }, []);
+
+  const fetchDoctors = useCallback(
+    async (signal) => {
+      setLoadingDoctors(true);
+      setDoctorsError('');
+      await loadDoctors(signal);
+    },
+    [loadDoctors]
+  );
 
   useEffect(() => {
     const controller = new AbortController();
-
-    async function fetchDoctors() {
-      setLoadingDoctors(true);
-      setDoctorsError('');
-
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/v1/doctors`, {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          signal: controller.signal,
-        });
-
-        if (!response.ok) {
-          throw new Error(`Unable to fetch doctors (HTTP ${response.status}).`);
-        }
-
-        const contentType = response.headers.get('content-type') || '';
-        if (!contentType.includes('application/json')) {
-          throw new Error('Backend API is not connected yet.');
-        }
-
-        const payload = await response.json();
-        const doctorList = Array.isArray(payload)
-          ? payload
-          : Array.isArray(payload?.doctors)
-            ? payload.doctors
-            : Array.isArray(payload?.data)
-              ? payload.data
-              : [];
-
-        setDoctors(doctorList);
-      } catch (err) {
-        if (err.name !== 'AbortError') {
-          setDoctors([]);
-          setDoctorsError(
-            'Doctor list could not be loaded yet. Connect GET /api/v1/doctors via VITE_API_URL in Task 2.'
-          );
-        }
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoadingDoctors(false);
-        }
-      }
-    }
-
-    fetchDoctors();
-
+    loadDoctors(controller.signal);
     return () => {
       controller.abort();
     };
-  }, [token]);
+  }, [loadDoctors]);
 
   // Calculate payable fee directly during render from selected doctor and visit type.
   const selectedDoctor =
@@ -115,8 +112,10 @@ export default function BookAppointmentPage() {
         : baseFee
       : null;
 
-  const handleSubmit = (event) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
+    if (submitting) return;
+
     setFormFeedback(null);
 
     if (!selectedDoctor) {
@@ -143,10 +142,59 @@ export default function BookAppointmentPage() {
       return;
     }
 
-    setFormFeedback({
-      type: 'info',
-      message: `Booking payload prepared for ${selectedDoctor.name} on ${date} at ${timeSlot} (${visitType}, ₹${payableFee}). API submission will be connected in Task 2.`,
-    });
+    setSubmitting(true);
+
+    try {
+      // Never send fee from frontend; the server computes and persists the fee.
+      const response = await fetch(apiUrl('/api/v1/appointments'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          doctorId: selectedDoctor._id ?? selectedDoctor.id,
+          date,
+          timeSlot,
+          visitType,
+        }),
+      });
+
+      if (response.status === 401) {
+        logout();
+        navigate('/', { replace: true });
+        return;
+      }
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        setFormFeedback({
+          type: 'error',
+          message: data?.message || 'Could not complete appointment booking.',
+        });
+        if (response.status === 400) {
+          fetchDoctors();
+        }
+        return;
+      }
+
+      const bookedNo = data?.appointment?.appointmentNo;
+      setFormFeedback({
+        type: 'success',
+        appointmentNo: bookedNo,
+        message: bookedNo
+          ? `Appointment booked successfully! Appointment No: ${bookedNo}`
+          : 'Appointment booked successfully!',
+      });
+    } catch {
+      setFormFeedback({
+        type: 'error',
+        message: 'Network error while booking appointment. Please try again.',
+      });
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -158,16 +206,91 @@ export default function BookAppointmentPage() {
             Choose a specialist, preferred morning slot, and visit format.
           </p>
         </div>
+
+        <button
+          type="button"
+          className="btn btn--secondary"
+          onClick={() => fetchDoctors()}
+          disabled={loadingDoctors}
+        >
+          {loadingDoctors ? 'Refreshing Doctors…' : 'Refresh Doctors'}
+        </button>
+      </div>
+
+      <div className="card doctors-directory" aria-label="Clinic doctors">
+        <div className="doctors-directory__header">
+          <h2>Available Clinic Specialists</h2>
+          {loadingDoctors && <span className="muted-text">Loading doctors…</span>}
+        </div>
+
+        {doctorsError && (
+          <div className="alert alert--error" role="alert">
+            {doctorsError}
+          </div>
+        )}
+
+        {!loadingDoctors && !doctorsError && doctors.length === 0 && (
+          <p className="muted-text">No doctors found in the directory.</p>
+        )}
+
+        {doctors.length > 0 && (
+          <div className="doctors-directory__grid">
+            {doctors.map((doc) => {
+              const docId = doc._id ?? doc.id;
+              const isSelected = String(docId) === String(selectedDoctorId);
+              return (
+                <button
+                  key={docId}
+                  type="button"
+                  className={`doctor-tile ${isSelected ? 'doctor-tile--selected' : ''} ${
+                    !doc.isAvailable ? 'doctor-tile--unavailable' : ''
+                  }`}
+                  onClick={() => setSelectedDoctorId(String(docId))}
+                >
+                  <div className="doctor-tile__top">
+                    <strong>{doc.name}</strong>
+                    <span
+                      className={`availability-pill ${
+                        doc.isAvailable
+                          ? 'availability-pill--available'
+                          : 'availability-pill--unavailable'
+                      }`}
+                    >
+                      {doc.isAvailable ? 'Available' : 'Unavailable'}
+                    </span>
+                  </div>
+                  <span className="doctor-tile__spec">{doc.specialization}</span>
+                  <span className="doctor-tile__fee">
+                    Consultation Fee: ₹{Number(doc.consultationFee).toLocaleString('en-IN')}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       <div className="booking-grid">
         <form className="card form booking-form" onSubmit={handleSubmit}>
           {formFeedback && (
             <div
-              className={`alert ${formFeedback.type === 'error' ? 'alert--error' : 'alert--info'}`}
+              className={`alert ${
+                formFeedback.type === 'error'
+                  ? 'alert--error'
+                  : formFeedback.type === 'success'
+                    ? 'alert--success'
+                    : 'alert--info'
+              }`}
               role="status"
             >
-              {formFeedback.message}
+              <span>{formFeedback.message}</span>
+              {formFeedback.type === 'success' && (
+                <div className="alert__action">
+                  <Link to="/my-appointments" className="alert__link">
+                    Go to My Appointments →
+                  </Link>
+                </div>
+              )}
             </div>
           )}
 
@@ -184,21 +307,19 @@ export default function BookAppointmentPage() {
                 {loadingDoctors
                   ? 'Loading doctors…'
                   : doctors.length === 0
-                    ? 'No doctors available (API pending)'
+                    ? 'No doctors available'
                     : 'Choose a doctor'}
               </option>
               {doctors.map((doc) => {
                 const docId = doc._id ?? doc.id;
                 return (
                   <option key={docId} value={docId}>
-                    {doc.name}
-                    {doc.specialization ? ` — ${doc.specialization}` : ''} (₹
-                    {doc.consultationFee})
+                    {doc.name} — {doc.specialization} (₹{doc.consultationFee})
+                    {doc.isAvailable ? '' : ' [Unavailable]'}
                   </option>
                 );
               })}
             </select>
-            {doctorsError && <small className="field-help">{doctorsError}</small>}
           </div>
 
           <div className="form-row">
@@ -284,8 +405,12 @@ export default function BookAppointmentPage() {
             </div>
           </div>
 
-          <button type="submit" className="btn btn--primary btn--full">
-            Confirm Appointment
+          <button
+            type="submit"
+            className="btn btn--primary btn--full"
+            disabled={submitting || loadingDoctors}
+          >
+            {submitting ? 'Booking Appointment…' : 'Confirm Appointment'}
           </button>
         </form>
 
@@ -299,6 +424,16 @@ export default function BookAppointmentPage() {
             <div className="fee-summary__row">
               <dt>Doctor</dt>
               <dd>{selectedDoctor ? selectedDoctor.name : 'Not selected'}</dd>
+            </div>
+            <div className="fee-summary__row">
+              <dt>Availability</dt>
+              <dd>
+                {selectedDoctor
+                  ? selectedDoctor.isAvailable
+                    ? 'Available'
+                    : 'Unavailable'
+                  : '—'}
+              </dd>
             </div>
             <div className="fee-summary__row">
               <dt>Date &amp; Slot</dt>
