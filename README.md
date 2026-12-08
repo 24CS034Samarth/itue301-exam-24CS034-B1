@@ -94,6 +94,8 @@ backend/
 │   ├── appointmentRoutes.js
 │   ├── authRoutes.js
 │   └── doctorRoutes.js
+├── seed/
+│   └── seedDoctors.js
 ├── utils/
 │   └── asyncHandler.js
 ├── .env.example
@@ -126,3 +128,83 @@ backend/
 
 **Level 2 (HTTP Verbs & Status Codes):**
 The MediSlot API models domain resources using structured URIs (`/api/v1/doctors`, `/api/v1/appointments`) and separates operations with appropriate HTTP methods (`GET`, `POST`, `PATCH`) alongside semantic status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`, `500`). It does not reach Level 3 because JSON responses do not embed HATEOAS hypermedia control links describing subsequent state transitions.
+
+---
+
+## MongoDB & Mongoose Schema Design (Task 4)
+
+### MongoDB Connection
+
+1. Ensure MongoDB is running locally (default `mongodb://127.0.0.1:27017`) or provide a MongoDB Atlas connection string.
+2. Set `MONGO_URI` in `backend/.env`:
+
+   ```env
+   MONGO_URI=mongodb://127.0.0.1:27017/medislot
+   ```
+
+3. `backend/config/db.js` connects Mongoose using `process.env.MONGO_URI` on server startup. All three schemas enable `{ timestamps: true }` and map explicitly to collections `users`, `doctors`, and `appointments`.
+
+### Schemas & Validation Rules
+
+| Model (Collection) | Field | Validation & Constraints |
+| --- | --- | --- |
+| `User` (`users`) | `name` | String, required, trimmed |
+| | `email` | String, required, unique, lowercase, trimmed |
+| | `password` | String, required, min length 6, `select: false`, hashed via `bcrypt` |
+| | `phone` | String, required, matches 10-digit pattern `/^\d{10}$/` |
+| | `role` | Enum `patient \| doctor \| admin`, default `'patient'` |
+| `Doctor` (`doctors`) | `name` | String, required, trimmed |
+| | `specialization` | String, required, trimmed |
+| | `consultationFee` | Number, required, `min: 100`, `max: 5000` |
+| | `isAvailable` | Boolean, default `true` |
+| `Appointment` (`appointments`) | `appointmentNo` | String, required, unique |
+| | `patientId` | ObjectId ref `User`, required |
+| | `doctorId` | ObjectId ref `Doctor`, required |
+| | `date` | Date, required (stored at midnight UTC) |
+| | `timeSlot` | Enum `09:00 \| 09:30 \| 10:00 \| 10:30 \| 11:00 \| 11:30 \| 12:00 \| 12:30`, required |
+| | `visitType` | Enum `in-person \| video`, default `'in-person'` |
+| | `fee` | Number, required, `min: 0` |
+| | `status` | Enum `booked \| checked-in \| in-consultation \| completed \| cancelled`, default `'booked'` |
+
+### Database Indexes
+
+Defined on `Appointment`:
+- `{ doctorId: 1, date: 1, timeSlot: 1 }` — accelerates slot-clash lookups (`status: { $ne: 'cancelled' }`) while allowing cancelled slots to be re-booked.
+- `{ patientId: 1, date: -1 }` — optimizes patient appointment history queries sorted newest first.
+
+### Seeding Doctors
+
+Run the idempotent seed script (safe to run multiple times without creating duplicate doctors):
+
+```bash
+cd backend
+npm run seed
+# or
+node seed/seedDoctors.js
+```
+
+Seeds 4 doctors across distinct specializations (`General Medicine`, `Cardiology`, `Dermatology`, `Pediatrics`) and consultation fees (`₹500`–`₹1200`), including `Dr. Priya Nair` with `isAvailable: false`.
+
+### Booking, Cancellation & Status Business Rules
+
+- **Booking (`POST /api/v1/appointments`)**:
+  - Returns `400` if the doctor does not exist or `isAvailable` is `false`.
+  - Normalizes `date` to midnight UTC and runs `Appointment.findOne({ doctorId, date, timeSlot, status: { $ne: 'cancelled' } })`; returns `409` on clash.
+  - Ignores any client-submitted `fee`, generates a unique `appointmentNo` (`MS` + timestamp + random digits), saves the appointment, and returns `201`.
+- **Fee Calculation (Server-Side)**:
+  - `in-person`: `doctor.consultationFee`
+  - `video`: `Math.round(doctor.consultationFee * 0.8)` (80% rounded to nearest rupee)
+- **Cancellation (`PATCH /api/v1/appointments/:id/cancel`)**:
+  - Owner-only (`403` if `appointment.patientId !== req.user.id`).
+  - Allowed only when `status === 'booked'` (`400` otherwise). Once cancelled, another patient can book the same slot.
+- **Status Progression (`PATCH /api/v1/appointments/:id/status`)**:
+  - Doctor-only (`authorize('doctor')`), allowing strictly forward transitions: `booked → checked-in → in-consultation → completed` (`400` for backward or skipped transitions).
+- **My Appointments (`GET /api/v1/appointments/my`)**:
+  - Filters by `req.user.id`, sorts by `date` newest first (`{ date: -1, createdAt: -1 }`), and uses `.populate('doctorId', 'name specialization')`.
+
+### Database Error Mapping
+
+Mapped in `backend/middleware/errorHandler.js` without exposing raw Mongoose errors or stack traces:
+- `ValidationError` → `400` with `{ success: false, message, errors: [...] }`
+- Duplicate key (`code === 11000`) → `409` (e.g., `"Email is already registered."`)
+- `CastError` → `400` (e.g., `"Invalid doctorId identifier."`)

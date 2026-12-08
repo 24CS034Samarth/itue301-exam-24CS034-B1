@@ -27,15 +27,17 @@ const userSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Phone number is required'],
       trim: true,
+      match: [/^\d{10}$/, 'Phone number must be a valid 10-digit number'],
     },
     role: {
       type: String,
-      enum: ['patient', 'doctor'],
+      enum: ['patient', 'doctor', 'admin'],
       default: 'patient',
     },
   },
   {
     timestamps: true,
+    collection: 'users',
     toJSON: {
       transform(_doc, ret) {
         delete ret.password;

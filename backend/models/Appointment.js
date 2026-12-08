@@ -25,7 +25,7 @@ const appointmentSchema = new mongoose.Schema(
   {
     appointmentNo: {
       type: String,
-      required: true,
+      required: [true, 'Appointment number is required'],
       unique: true,
       trim: true,
     },
@@ -50,22 +50,23 @@ const appointmentSchema = new mongoose.Schema(
     },
     visitType: {
       type: String,
-      required: [true, 'Visit type is required'],
       enum: ALLOWED_VISIT_TYPES,
-    },
-    status: {
-      type: String,
-      enum: ALLOWED_STATUSES,
-      default: 'booked',
+      default: 'in-person',
     },
     fee: {
       type: Number,
       required: [true, 'Fee is required'],
       min: [0, 'Fee cannot be negative'],
     },
+    status: {
+      type: String,
+      enum: ALLOWED_STATUSES,
+      default: 'booked',
+    },
   },
   {
     timestamps: true,
+    collection: 'appointments',
     toJSON: {
       transform(_doc, ret) {
         delete ret.__v;
@@ -74,6 +75,9 @@ const appointmentSchema = new mongoose.Schema(
     },
   }
 );
+
+appointmentSchema.index({ doctorId: 1, date: 1, timeSlot: 1 });
+appointmentSchema.index({ patientId: 1, date: -1 });
 
 const Appointment = mongoose.model('Appointment', appointmentSchema);
 

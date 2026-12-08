@@ -1,4 +1,3 @@
-const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Appointment = require('../models/Appointment');
 const Doctor = require('../models/Doctor');
@@ -24,27 +23,27 @@ function normalizeDateToUTC(input) {
 }
 
 function generateAppointmentNo() {
-  const suffix = crypto.randomBytes(3).toString('hex').toUpperCase();
-  return `MS-${Date.now().toString(36).toUpperCase()}-${suffix}`;
+  const randomDigits = Math.floor(100 + Math.random() * 900);
+  return `MS${Date.now()}${randomDigits}`;
 }
 
 /**
  * POST /api/v1/appointments
- * Books an appointment for the authenticated patient.
+ * Books an appointment for the authenticated patient with server-side fee calculation.
  */
 const bookAppointment = asyncHandler(async (req, res) => {
   const { doctorId, date, timeSlot, visitType } = req.body;
 
   const doctor = await Doctor.findById(doctorId);
   if (!doctor) {
-    return res.status(404).json({
+    return res.status(400).json({
       success: false,
-      message: 'Doctor not found.',
+      message: 'Selected doctor does not exist.',
     });
   }
 
   if (!doctor.isAvailable) {
-    return res.status(409).json({
+    return res.status(400).json({
       success: false,
       message: 'Selected doctor is currently unavailable.',
     });
@@ -66,8 +65,11 @@ const bookAppointment = asyncHandler(async (req, res) => {
     });
   }
 
+  const resolvedVisitType = visitType || 'in-person';
+
+  // Always compute fee on the server; ignore any fee submitted by the client.
   const fee =
-    visitType === 'video'
+    resolvedVisitType === 'video'
       ? Math.round(doctor.consultationFee * 0.8)
       : doctor.consultationFee;
 
@@ -77,12 +79,12 @@ const bookAppointment = asyncHandler(async (req, res) => {
     doctorId,
     date: normalizedDate,
     timeSlot,
-    visitType,
+    visitType: resolvedVisitType,
     status: 'booked',
     fee,
   });
 
-  await appointment.populate('doctorId', 'name specialization consultationFee');
+  await appointment.populate('doctorId', 'name specialization');
 
   return res.status(201).json({
     success: true,
@@ -93,12 +95,12 @@ const bookAppointment = asyncHandler(async (req, res) => {
 
 /**
  * GET /api/v1/appointments/my
- * Returns the authenticated patient's appointments.
+ * Returns the authenticated patient's appointments sorted newest first.
  */
 const getMyAppointments = asyncHandler(async (req, res) => {
   const appointments = await Appointment.find({ patientId: req.user.id })
-    .populate('doctorId', 'name specialization consultationFee')
-    .sort({ date: -1, createdAt: -1 });
+    .sort({ date: -1, createdAt: -1 })
+    .populate('doctorId', 'name specialization');
 
   return res.status(200).json({
     success: true,
@@ -109,7 +111,7 @@ const getMyAppointments = asyncHandler(async (req, res) => {
 
 /**
  * PATCH /api/v1/appointments/:id/cancel
- * Cancels a booked appointment owned by the authenticated user.
+ * Cancels a booked appointment owned by the authenticated patient.
  */
 const cancelAppointment = asyncHandler(async (req, res) => {
   const { id } = req.params;
@@ -155,7 +157,8 @@ const cancelAppointment = asyncHandler(async (req, res) => {
 
 /**
  * PATCH /api/v1/appointments/:id/status
- * Doctor-only endpoint to advance an appointment to its next status.
+ * Doctor-only endpoint to advance an appointment strictly forward:
+ * booked -> checked-in -> in-consultation -> completed.
  */
 const updateAppointmentStatus = asyncHandler(async (req, res) => {
   const { id } = req.params;
