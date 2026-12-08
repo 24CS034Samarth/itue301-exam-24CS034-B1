@@ -1,14 +1,6 @@
 # MediSlot – Clinic Appointment Booking System
 
-Full-stack clinic appointment booking platform for scheduling in-person and video consultations, tracking appointment statuses, and managing doctor availability.
-
-## Tech Stack
-
-- **Frontend:** React, Vite, React Router
-- **Backend:** Node.js, Express.js
-- **Database:** MongoDB, Mongoose
-- **Authentication:** JWT, bcrypt
-- **Caching & Events:** node-cache, Node.js EventEmitter
+MediSlot is a full-stack clinic appointment booking web application for scheduling in-person and video consultations, tracking appointment statuses, and managing doctor availability. Built with React, Vite, React Router, Node.js, Express.js, MongoDB, Mongoose, JWT, bcrypt, `node-cache`, and Node.js `EventEmitter`.
 
 ## Project Structure
 
@@ -40,85 +32,95 @@ itue301-exam-24CS034-B1/
 
 ## Installation and Setup
 
-1. **Install dependencies:**
-
-   ```bash
-   cd backend
-   npm install
-
-   cd ../frontend
-   npm install
-   ```
-
-2. **Configure environment variables:**
-
-   Copy `.env.example` to `.env` in both `backend/` and `frontend/` and fill in the values:
-
-   ```env
-   # backend/.env
-   PORT=5000
-   MONGO_URI=mongodb://127.0.0.1:27017/medislot
-   JWT_SECRET=<your-secret-key>
-   ```
-
-   ```env
-   # frontend/.env
-   VITE_API_URL=http://localhost:5000
-   ```
-
-3. **MongoDB setup and doctor seeding:**
-
-   Ensure MongoDB is running locally (or point `MONGO_URI` to MongoDB Atlas), then seed the initial doctors:
-
-   ```bash
-   cd backend
-   npm run seed
-   ```
-
-## Running the Project
-
-Start the backend (`node server.js` or `npm start`):
+1. Install backend and frontend dependencies:
 
 ```bash
 cd backend
-npm start
+npm install
+
+cd ../frontend
+npm install
 ```
 
-Start the frontend:
+2. Ensure MongoDB is running locally (`mongodb://127.0.0.1:27017`) or use a MongoDB Atlas URI.
+
+3. Create `.env` files from `.env.example` in both folders (never commit real `.env` files):
+
+```env
+# backend/.env
+PORT=5000
+MONGO_URI=mongodb://127.0.0.1:27017/medislot
+JWT_SECRET=<your-jwt-secret>
+```
+
+```env
+# frontend/.env
+VITE_API_URL=http://localhost:5000
+```
+
+## Running the Project
+
+Frontend:
 
 ```bash
 cd frontend
+npm install
 npm run dev
 ```
 
-- **Backend API:** `http://localhost:5000`
-- **Frontend App:** `http://localhost:5173`
+Backend (also supports `node server.js`):
+
+```bash
+cd backend
+npm install
+npm start
+```
+
+- Frontend URL: `http://localhost:5173`
+- Backend URL: `http://localhost:5000`
 
 ## API Endpoints
 
-| Method | Endpoint | Access | Purpose |
-| --- | --- | --- | --- |
-| `POST` | `/api/v1/auth/register` | Public | Register a patient account |
-| `POST` | `/api/v1/auth/login` | Public | Authenticate user and return 1h JWT |
-| `GET` | `/api/v1/doctors` | Public | List doctors and consultation fees |
-| `PATCH` | `/api/v1/doctors/:id` | Doctor | Toggle doctor availability |
-| `POST` | `/api/v1/appointments` | Patient | Book an appointment and compute fee |
-| `GET` | `/api/v1/appointments/my` | Patient | List logged-in patient's appointments |
-| `PATCH` | `/api/v1/appointments/:id/cancel` | Owner | Cancel a `booked` appointment |
-| `PATCH` | `/api/v1/appointments/:id/status` | Doctor | Advance appointment status forward |
+| HTTP Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `POST` | `/api/v1/auth/register` | Register a patient account |
+| `POST` | `/api/v1/auth/login` | Authenticate user and issue a 1-hour JWT |
+| `GET` | `/api/v1/doctors` | List doctors and consultation fees |
+| `PATCH` | `/api/v1/doctors/:id` | Toggle doctor availability |
+| `POST` | `/api/v1/appointments` | Book an appointment and calculate fee on server |
+| `GET` | `/api/v1/appointments/my` | Get logged-in patient's appointments |
+| `PATCH` | `/api/v1/appointments/:id/cancel` | Cancel an owned `booked` appointment |
+| `PATCH` | `/api/v1/appointments/:id/status` | Advance appointment status forward |
 
-**Richardson Maturity Model:** Level 2. The API exposes resource-oriented URIs and uses standard HTTP methods (`GET`, `POST`, `PATCH`) with appropriate status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`), stopping short of Level 3 because responses omit HATEOAS hypermedia links.
+## Richardson Maturity Model
 
-## Performance
+This API reaches **Richardson Maturity Model Level 2**.
+It uses resource-oriented URIs alongside standard HTTP verbs (`GET`, `POST`, `PATCH`) and semantic HTTP status codes (`200`, `201`, `400`, `401`, `403`, `404`, `409`).
+It does not reach Level 3 because responses do not include HATEOAS hypermedia links for state transitions.
 
-### Lazy Loading Bundle Size
+## Lazy Loading Performance
 
-| Version | Main JS bundle size |
+| Version | Main JS Bundle Size |
 | --- | --- |
 | Before lazy loading | 283.31 kB (gzip: 88.30 kB) |
-| After lazy loading | 284.61 kB (gzip: 88.93 kB) + `DoctorPanel` chunk: 0.77 kB (gzip: 0.37 kB) |
+| After lazy loading | 284.61 kB (gzip: 88.93 kB) |
 
-### Doctor List Cache Response Time (Postman)
+With `React.lazy` and `Suspense`, `DoctorPanel` is emitted as a separate chunk (`dist/assets/DoctorPanel-DSicBciT.js`: `0.77 kB`, gzip `0.37 kB`) that downloads only when `/doctor` is opened.
+
+## Database Setup
+
+Mongoose connects to MongoDB using `MONGO_URI` in `backend/.env` and defines three models: `User` (`users`), `Doctor` (`doctors`), and `Appointment` (`appointments`).
+
+Seed the initial doctor records (idempotent; safe to re-run):
+
+```bash
+cd backend
+npm run seed
+```
+
+## Cache Performance
+
+Record actual Postman response times for `GET /api/v1/doctors` (`X-Cache: MISS` vs `X-Cache: HIT`):
 
 | Request | Cache Status | Response Time |
 | --- | --- | --- |
@@ -131,6 +133,13 @@ npm run dev
 | Average | MISS | _TBD_ |
 | Average | HIT | _TBD_ |
 
+_Interpretation: Add one sentence comparing the average MISS and HIT response times after recording Postman measurements._
+
 ## Scaling Analysis
 
-Running 3 backend instances behind a load balancer breaks process-local state: `node-cache` caches `doctors:all` independently per instance and leaves stale availability on peers after invalidation, so it should be replaced with a shared **Redis** cache. `EventEmitter` only delivers events inside the emitting process, so background reminders should move to a shared message queue such as **RabbitMQ**, **Kafka**, or **Redis/BullMQ**. Concurrent slot-clash checks across instances can race past `findOne`, requiring atomic database protection such as a partial unique index (`{ doctorId: 1, date: 1, timeSlot: 1 }` where `status: { $ne: 'cancelled' }`) or transactions so cancelled slots still release. Overall, stateless service design keeps shared state, caches, queues, and concurrency guards in external shared infrastructure rather than instance memory.
+MediSlot will run three backend instances behind a load balancer.
+
+- **`node-cache`:** Each instance holds an isolated in-memory `doctors:all` cache, so invalidation on one instance leaves stale availability on others; replace it with a shared **Redis** cache.
+- **`EventEmitter`:** In-process events are not visible across instances, so reminder jobs would only stay local; use a shared message broker such as **RabbitMQ**, **Kafka**, or **Redis/BullMQ**.
+- **Slot-clash checking:** Concurrent bookings on different instances can pass `findOne` simultaneously; add atomic database-level protection via a partial unique index (`{ doctorId: 1, date: 1, timeSlot: 1 }` for `status !== 'cancelled'`) or transactions.
+- **Stateless design:** Externalizing caches, queues, and concurrency locks keeps application instances stateless so any instance can serve any request safely.
