@@ -2,50 +2,8 @@
 
 Frontend application for **MediSlot**, built with React, JavaScript, Vite, and React Router as part of the ITUE301 Advanced Web Development Frameworks practical examination (Task 1).
 
-## Frontend Installation
-
-```bash
-cd frontend
-npm install
-```
-
-Optional environment configuration for Task 2+ API integration:
-
-```bash
-cp .env.example .env
-```
-
 Set `VITE_API_URL` in `frontend/.env` when connecting the backend server (for example, `http://localhost:5000`).
 
-## Frontend Run Commands
-
-Start the development server:
-
-```bash
-cd frontend
-npm run dev
-```
-
-Build for production:
-
-```bash
-cd frontend
-npm run build
-```
-
-Preview the production build:
-
-```bash
-cd frontend
-npm run preview
-```
-
-Run linter:
-
-```bash
-cd frontend
-npm run lint
-```
 
 ## Current Frontend Folder Structure
 
